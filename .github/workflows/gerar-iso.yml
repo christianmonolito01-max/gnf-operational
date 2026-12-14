@@ -18,6 +18,76 @@ jobs:
           set -euo pipefail
           apt-get update
           apt-get install -y live-build
+          apt-get install -y g++ cmake ninja-build qt6-base-dev qt6-declarative-dev liblayershellqtinterface-dev
+          mkdir -p /tmp/shell
+          cat > /tmp/shell/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.25)
+          project(gnf-shell LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 17)
+          set(CMAKE_AUTOMOC ON)
+          find_package(Qt6 REQUIRED COMPONENTS Gui Qml Quick)
+          find_package(LayerShellQt REQUIRED)
+          add_executable(gnf-shell main.cpp)
+          target_link_libraries(gnf-shell PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick LayerShellQt::Interface)
+          EOF
+
+          cat > /tmp/shell/main.cpp <<'EOF'
+          #include <QGuiApplication>
+          #include <QProcess>
+          #include <QQmlContext>
+          #include <QQuickView>
+          #include <QScreen>
+          #include <LayerShellQt/window.h>
+
+          using LayerShellQt::Window;
+
+          class Gnf : public QObject {
+              Q_OBJECT
+          public:
+              explicit Gnf(QQuickView *menu) : m_menu(menu) {}
+              Q_INVOKABLE void alternarMenu() { m_menu->setVisible(!m_menu->isVisible()); }
+              Q_INVOKABLE void executar(const QString &programa, const QStringList &args = {}) {
+                  m_menu->hide();
+                  QProcess::startDetached(programa, args);
+              }
+          private:
+              QQuickView *m_menu;
+          };
+
+          int main(int argc, char **argv) {
+              QGuiApplication app(argc, argv);
+              QQuickView painel;
+              QQuickView menu;
+              Gnf gnf(&menu);
+
+              for (QQuickView *v : {&painel, &menu}) {
+                  v->rootContext()->setContextProperty("gnf", &gnf);
+                  v->setResizeMode(QQuickView::SizeRootObjectToView);
+              }
+
+              painel.resize(app.primaryScreen()->size().width(), 40);
+              Window *p = Window::get(&painel);
+              p->setLayer(Window::LayerTop);
+              p->setAnchors(Window::Anchors(Window::AnchorBottom | Window::AnchorLeft | Window::AnchorRight));
+              p->setExclusiveZone(40);
+              p->setKeyboardInteractivity(Window::KeyboardInteractivityNone);
+
+              menu.resize(240, 133);
+              Window *w = Window::get(&menu);
+              w->setLayer(Window::LayerTop);
+              w->setAnchors(Window::Anchors(Window::AnchorBottom | Window::AnchorLeft));
+              w->setKeyboardInteractivity(Window::KeyboardInteractivityNone);
+
+              painel.setSource(QUrl::fromLocalFile("/usr/share/gnf/shell/Painel.qml"));
+              menu.setSource(QUrl::fromLocalFile("/usr/share/gnf/shell/Menu.qml"));
+              painel.show();
+              return app.exec();
+          }
+
+          #include "main.moc"
+          EOF
+          cmake -S /tmp/shell -B /tmp/shell/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/shell/build
           mkdir /tmp/gnf
           cd /tmp/gnf
           lb config \
@@ -27,7 +97,7 @@ jobs:
             --archive-areas "main non-free-firmware" \
             --debian-installer none \
             --iso-volume GNF \
-            --bootappend-live "boot=live components hostname=gnf username=gnf keyboard-layouts=br"
+            --bootappend-live "boot=live components hostname=gnf username=gnf keyboard-layouts=br timezone=America/Sao_Paulo"
 
           cat > config/package-lists/gnf.list.chroot <<'EOF'
           labwc
@@ -39,10 +109,84 @@ jobs:
           polkitd
           libpam-systemd
           dbus-user-session
+          qt6-wayland
+          layer-shell-qt
+          liblayershellqtinterface6
+          libqt6quick6
+          libqt6qml6
+          libqt6gui6
+          qml6-module-qtquick
+          qml6-module-qtqml-workerscript
           EOF
 
           R=config/includes.chroot
           mkdir -p $R/etc/xdg/labwc $R/etc/xdg/foot $R/etc/profile.d $R/usr/share/gnf
+
+          mkdir -p $R/usr/local/bin $R/usr/share/gnf/shell
+          install -m 755 /tmp/shell/build/gnf-shell $R/usr/local/bin/gnf-shell
+          printf '0.0 0 0.0\n0\nLOCAL\n' > $R/etc/adjtime
+
+          cat > $R/usr/share/gnf/shell/Painel.qml <<'EOF'
+          import QtQuick
+
+          Rectangle {
+              color: "#17191D"
+              Rectangle { width: parent.width; height: 1; color: "#343840" }
+
+              Rectangle {
+                  width: 104; height: parent.height
+                  color: area.containsMouse ? "#22252A" : "transparent"
+                  Rectangle { width: 4; height: parent.height; color: "#D7263D" }
+                  Text {
+                      anchors.centerIn: parent
+                      text: "GNF"; color: "#E6E8EB"
+                      font.pixelSize: 16; font.bold: true; font.letterSpacing: 2
+                  }
+                  MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; onClicked: gnf.alternarMenu() }
+              }
+
+              Text {
+                  id: relogio
+                  anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+                  color: "#E6E8EB"; font.family: "JetBrains Mono"; font.pixelSize: 15
+                  function atualizar() { text = Qt.formatDateTime(new Date(), "dd/MM  HH:mm") }
+                  Component.onCompleted: atualizar()
+                  Timer { interval: 1000; running: true; repeat: true; onTriggered: relogio.atualizar() }
+              }
+          }
+          EOF
+
+          cat > $R/usr/share/gnf/shell/Menu.qml <<'EOF'
+          import QtQuick
+
+          Rectangle {
+              color: "#22252A"
+              border { color: "#343840"; width: 1 }
+
+              Column {
+                  x: 1; y: 1
+                  Repeater {
+                      model: [
+                          { nome: "Terminal", programa: "foot", args: [] },
+                          { nome: "Reiniciar", programa: "systemctl", args: ["reboot"] },
+                          { nome: "Desligar", programa: "systemctl", args: ["poweroff"] }
+                      ]
+                      Rectangle {
+                          width: 238; height: 44
+                          color: area.containsMouse ? "#D7263D" : "transparent"
+                          Text {
+                              anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
+                              text: modelData.nome; color: "#E6E8EB"; font.pixelSize: 15
+                          }
+                          MouseArea {
+                              id: area; anchors.fill: parent; hoverEnabled: true
+                              onClicked: gnf.executar(modelData.programa, modelData.args)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
 
           cat > $R/etc/profile.d/gnf.sh <<'EOF'
           if [ "$(tty)" = "/dev/tty1" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
@@ -59,7 +203,7 @@ jobs:
 
           cat > $R/etc/xdg/labwc/autostart <<'EOF'
           swaybg -i /usr/share/gnf/fundo.svg -m fill >/dev/null 2>&1 &
-          foot >/dev/null 2>&1 &
+          QSG_INFO=1 gnf-shell > "$HOME/gnf-shell.log" 2>&1 &
           EOF
 
           cat > $R/etc/xdg/labwc/menu.xml <<'EOF'
@@ -103,7 +247,7 @@ jobs:
             <rect width="1920" height="1080" fill="#0E0F11"/>
             <g fill="none" stroke="#E6E8EB" stroke-width="18">
               <path d="M850 460H760L730 490V590L760 620H850V545H800"/>
-              <path d="M900 629V460L1020 620V451"/>
+              <path stroke-linejoin="bevel" d="M900 629V460L1020 620V451"/>
               <path d="M1070 629V460H1190M1070 535H1160"/>
             </g>
             <path d="M721 675H1169L1199 645" fill="none" stroke="#D7263D" stroke-width="6"/>
