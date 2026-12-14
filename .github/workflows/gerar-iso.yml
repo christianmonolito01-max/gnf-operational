@@ -27,10 +27,89 @@ jobs:
             --archive-areas "main non-free-firmware" \
             --debian-installer none \
             --iso-volume GNF \
-            --bootappend-live "boot=live components hostname=gnf username=gnf"
-          mkdir -p config/includes.chroot/etc
-          printf 'GNF - primeira imagem de teste\n\\n \\l\n\n' > config/includes.chroot/etc/issue
-          printf '\n  Bem-vindo ao GNF\n\n' > config/includes.chroot/etc/motd
+            --bootappend-live "boot=live components hostname=gnf username=gnf keyboard-layouts=br"
+
+          cat > config/package-lists/gnf.list.chroot <<'EOF'
+          labwc
+          swaybg
+          foot
+          libgl1-mesa-dri
+          librsvg2-common
+          fonts-jetbrains-mono
+          polkitd
+          libpam-systemd
+          dbus-user-session
+          EOF
+
+          R=config/includes.chroot
+          mkdir -p $R/etc/xdg/labwc $R/etc/xdg/foot $R/etc/profile.d $R/usr/share/gnf
+
+          cat > $R/etc/profile.d/gnf.sh <<'EOF'
+          if [ "$(tty)" = "/dev/tty1" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+            if ! labwc -V > "$HOME/labwc.log" 2>&1; then
+              echo "GNF: a interface falhou. Fotografe as linhas abaixo."
+              tail -n 20 "$HOME/labwc.log"
+            fi
+          fi
+          EOF
+
+          cat > $R/etc/xdg/labwc/environment <<'EOF'
+          XKB_DEFAULT_LAYOUT=br
+          EOF
+
+          cat > $R/etc/xdg/labwc/autostart <<'EOF'
+          swaybg -i /usr/share/gnf/fundo.svg -m fill >/dev/null 2>&1 &
+          foot >/dev/null 2>&1 &
+          EOF
+
+          cat > $R/etc/xdg/labwc/menu.xml <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <openbox_menu>
+            <menu id="root-menu" label="GNF">
+              <item label="Terminal"><action name="Execute" command="foot"/></item>
+              <item label="Reiniciar"><action name="Execute" command="systemctl reboot"/></item>
+              <item label="Desligar"><action name="Execute" command="systemctl poweroff"/></item>
+            </menu>
+          </openbox_menu>
+          EOF
+
+          cat > $R/etc/xdg/labwc/themerc-override <<'EOF'
+          border.width: 1
+          window.active.border.color: #D7263D
+          window.inactive.border.color: #343840
+          window.active.title.bg.color: #17191D
+          window.inactive.title.bg.color: #0E0F11
+          window.active.label.text.color: #E6E8EB
+          window.inactive.label.text.color: #9BA1AA
+          window.active.button.unpressed.image.color: #E6E8EB
+          window.inactive.button.unpressed.image.color: #9BA1AA
+          menu.items.bg.color: #22252A
+          menu.items.text.color: #E6E8EB
+          menu.items.active.bg.color: #D7263D
+          menu.items.active.text.color: #FFFFFF
+          EOF
+
+          cat > $R/etc/xdg/foot/foot.ini <<'EOF'
+          font=JetBrains Mono:size=11
+          pad=8x8
+
+          [colors]
+          background=17191d
+          foreground=e6e8eb
+          EOF
+
+          cat > $R/usr/share/gnf/fundo.svg <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+            <rect width="1920" height="1080" fill="#0E0F11"/>
+            <g fill="none" stroke="#E6E8EB" stroke-width="18">
+              <path d="M850 460H760L730 490V590L760 620H850V545H800"/>
+              <path d="M900 629V460L1020 620V451"/>
+              <path d="M1070 629V460H1190M1070 535H1160"/>
+            </g>
+            <path d="M721 675H1169L1199 645" fill="none" stroke="#D7263D" stroke-width="6"/>
+          </svg>
+          EOF
+
           lb build
           cp ./*.iso /saida/gnf.iso
           FIM
