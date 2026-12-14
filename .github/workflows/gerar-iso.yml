@@ -1,0 +1,45 @@
+ name: Gerar ISO GNF
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Gerar a ISO
+        run: |
+          mkdir saida
+          cat > saida/gerar.sh <<'FIM'
+          set -euo pipefail
+          apt-get update
+          apt-get install -y live-build
+          mkdir /tmp/gnf
+          cd /tmp/gnf
+          lb config \
+            --distribution trixie \
+            --architectures amd64 \
+            --binary-images iso-hybrid \
+            --archive-areas "main non-free-firmware" \
+            --debian-installer none \
+            --iso-volume GNF \
+            --bootappend-live "boot=live components hostname=gnf username=gnf"
+          mkdir -p config/includes.chroot/etc
+          printf 'GNF - primeira imagem de teste\n\\n \\l\n\n' > config/includes.chroot/etc/issue
+          printf '\n  Bem-vindo ao GNF\n\n' > config/includes.chroot/etc/motd
+          lb build
+          cp ./*.iso /saida/gnf.iso
+          FIM
+          docker run --rm --privileged -v "$PWD/saida:/saida" debian:trixie bash /saida/gerar.sh
+
+      - name: Guardar a ISO
+        uses: actions/upload-artifact@v7
+        with:
+          name: gnf-iso
+          path: saida/gnf.iso
+          compression-level: 0
+          if-no-files-found: error
