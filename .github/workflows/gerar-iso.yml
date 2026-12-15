@@ -18,7 +18,7 @@ jobs:
           set -euo pipefail
           apt-get update
           apt-get install -y live-build
-          apt-get install -y g++ cmake ninja-build qt6-base-dev qt6-declarative-dev liblayershellqtinterface-dev
+          apt-get install -y g++ cmake ninja-build qt6-base-dev qt6-declarative-dev liblayershellqtinterface-dev librsvg2-bin
           mkdir -p /tmp/shell
           cat > /tmp/shell/CMakeLists.txt <<'EOF'
           cmake_minimum_required(VERSION 3.25)
@@ -46,6 +46,16 @@ jobs:
           public:
               explicit Gnf(QQuickView *menu) : m_menu(menu) {}
               Q_INVOKABLE void alternarMenu() { m_menu->setVisible(!m_menu->isVisible()); }
+              Q_INVOKABLE QString ler(const QString &programa, const QStringList &args) {
+                  QProcess p;
+                  p.start(programa, args);
+                  if (!p.waitForFinished(700)) {
+                      p.kill();
+                      p.waitForFinished(100);
+                      return QString();
+                  }
+                  return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+              }
               Q_INVOKABLE void executar(const QString &programa, const QStringList &args = {}) {
                   m_menu->hide();
                   QProcess::startDetached(programa, args);
@@ -72,7 +82,7 @@ jobs:
               p->setExclusiveZone(40);
               p->setKeyboardInteractivity(Window::KeyboardInteractivityNone);
 
-              menu.resize(240, 133);
+              menu.resize(240, 322);
               Window *w = Window::get(&menu);
               w->setLayer(Window::LayerTop);
               w->setAnchors(Window::Anchors(Window::AnchorBottom | Window::AnchorLeft));
@@ -97,7 +107,7 @@ jobs:
             --archive-areas "main non-free-firmware" \
             --debian-installer none \
             --iso-volume GNF \
-            --bootappend-live "boot=live components hostname=gnf username=gnf keyboard-layouts=br timezone=America/Sao_Paulo"
+            --bootappend-live "boot=live components hostname=gnf username=gnf keyboard-layouts=br timezone=America/Sao_Paulo quiet splash"
 
           cat > config/package-lists/gnf.list.chroot <<'EOF'
           labwc
@@ -111,6 +121,20 @@ jobs:
           dbus-user-session
           qt6-wayland
           layer-shell-qt
+          firefox-esr
+          firefox-esr-l10n-pt-br
+          pcmanfm-qt
+          featherpad
+          adwaita-icon-theme
+          network-manager
+          firmware-realtek
+          pipewire-audio
+          util-linux-extra
+          wlrctl
+          wireplumber
+          pavucontrol-qt
+          lximage-qt
+          plymouth
           liblayershellqtinterface6
           libqt6quick6
           libqt6qml6
@@ -124,17 +148,69 @@ jobs:
 
           mkdir -p $R/usr/local/bin $R/usr/share/gnf/shell
           install -m 755 /tmp/shell/build/gnf-shell $R/usr/local/bin/gnf-shell
-          printf '0.0 0 0.0\n0\nLOCAL\n' > $R/etc/adjtime
+
+          # Relogio: o PC guarda a hora local (padrao do Windows).
+          # Apenas le o relogio da placa; nunca grava nele.
+          mkdir -p $R/etc/systemd/system/multi-user.target.wants $R/etc/udev/rules.d $R/etc/xdg/pcmanfm-qt/default
+          cat > $R/etc/systemd/system/gnf-hora.service <<'EOF'
+          [Unit]
+          Description=GNF - ler relogio em hora local
+          After=live-config.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/sbin/hwclock --hctosys --localtime
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+          ln -s /etc/systemd/system/gnf-hora.service $R/etc/systemd/system/multi-user.target.wants/gnf-hora.service
+
+          # Esconde os discos internos do gerenciador de arquivos (protege o Windows).
+          cat > $R/etc/udev/rules.d/99-gnf-discos.rules <<'EOF'
+          SUBSYSTEM=="block", ENV{ID_BUS}=="ata", ENV{UDISKS_IGNORE}="1"
+          EOF
+
+          cat > $R/etc/xdg/pcmanfm-qt/default/settings.conf <<'EOF'
+          [System]
+          FallbackIconThemeName=Adwaita
+          Terminal=foot
+          EOF
 
           cat > $R/usr/share/gnf/shell/Painel.qml <<'EOF'
           import QtQuick
 
           Rectangle {
+              id: barra
               color: "#17191D"
+              property var janelas: []
+              property string volume: "--"
+              property bool rede: false
+
+              function atualizar() {
+                  var saida = gnf.ler("wlrctl", ["toplevel", "list"])
+                  var lista = []
+                  saida.split("\n").forEach(function (linha) {
+                      var i = linha.indexOf(": ")
+                      if (i > 0) lista.push({ app: linha.slice(0, i), titulo: linha.slice(i + 2) })
+                  })
+                  if (JSON.stringify(lista) !== JSON.stringify(janelas)) janelas = lista
+                  var v = gnf.ler("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                  var n = v.match(/([0-9.]+)/)
+                  volume = !n ? "--" : v.indexOf("MUTED") >= 0 ? "mudo" : Math.round(n[1] * 100) + "%"
+                  rede = gnf.ler("nmcli", ["-t", "-f", "STATE", "general"]).indexOf("connected") === 0
+              }
+              function mudarVolume(passo) {
+                  gnf.ler("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", passo])
+                  atualizar()
+              }
+              Timer { interval: 2000; running: true; repeat: true; triggeredOnStart: true; onTriggered: barra.atualizar() }
+
               Rectangle { width: parent.width; height: 1; color: "#343840" }
 
               Rectangle {
-                  width: 104; height: parent.height
+                  id: inicio
+                  width: 96; height: parent.height
                   color: area.containsMouse ? "#22252A" : "transparent"
                   Rectangle { width: 4; height: parent.height; color: "#D7263D" }
                   Text {
@@ -145,13 +221,57 @@ jobs:
                   MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; onClicked: gnf.alternarMenu() }
               }
 
-              Text {
-                  id: relogio
-                  anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-                  color: "#E6E8EB"; font.family: "JetBrains Mono"; font.pixelSize: 15
-                  function atualizar() { text = Qt.formatDateTime(new Date(), "dd/MM  HH:mm") }
-                  Component.onCompleted: atualizar()
-                  Timer { interval: 1000; running: true; repeat: true; onTriggered: relogio.atualizar() }
+              Row {
+                  id: lista
+                  anchors { left: inicio.right; leftMargin: 8; right: direita.left; rightMargin: 8 }
+                  height: parent.height; spacing: 4; clip: true
+                  Repeater {
+                      model: barra.janelas
+                      Rectangle {
+                          width: Math.min(170, (lista.width - 4 * barra.janelas.length) / Math.max(1, barra.janelas.length))
+                          height: 32; y: 4
+                          color: item.containsMouse ? "#343840" : "#22252A"
+                          Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: "#D7263D" }
+                          Text {
+                              anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
+                              verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                              text: modelData.titulo || modelData.app; color: "#E6E8EB"; font.pixelSize: 13
+                          }
+                          MouseArea {
+                              id: item; anchors.fill: parent; hoverEnabled: true
+                              onClicked: gnf.executar("wlrctl", ["toplevel", "focus", "app_id:" + modelData.app, "title:" + modelData.titulo])
+                          }
+                      }
+                  }
+              }
+
+              Row {
+                  id: direita
+                  anchors { right: parent.right; rightMargin: 12 }
+                  height: parent.height; spacing: 16
+                  Text {
+                      height: parent.height; verticalAlignment: Text.AlignVCenter
+                      text: "REDE"; font.pixelSize: 12; font.bold: true
+                      color: barra.rede ? "#E6E8EB" : "#D7263D"
+                      font.strikeout: !barra.rede
+                  }
+                  Text {
+                      height: parent.height; verticalAlignment: Text.AlignVCenter
+                      text: "VOL " + barra.volume; color: "#E6E8EB"; font.pixelSize: 13
+                      MouseArea {
+                          anchors.fill: parent
+                          onClicked: gnf.executar("pavucontrol-qt")
+                          onWheel: function (w) { barra.mudarVolume(w.angleDelta.y > 0 ? "5%+" : "5%-") }
+                      }
+                  }
+                  Text {
+                      id: relogio
+                      height: parent.height; verticalAlignment: Text.AlignVCenter
+                      color: "#E6E8EB"; font.family: "JetBrains Mono"; font.pixelSize: 15
+                      function marcar() { text = Qt.formatDateTime(new Date(), "dd/MM  HH:mm") }
+                      Component.onCompleted: marcar()
+                      Timer { interval: 1000; running: true; repeat: true; onTriggered: relogio.marcar() }
+                  }
               }
           }
           EOF
@@ -167,12 +287,17 @@ jobs:
                   x: 1; y: 1
                   Repeater {
                       model: [
-                          { nome: "Terminal", programa: "foot", args: [] },
+                          { nome: "Navegador", programa: "firefox-esr", args: [] },
+                  { nome: "Arquivos", programa: "pcmanfm-qt", args: [] },
+                  { nome: "Editor de texto", programa: "featherpad", args: [] },
+                  { nome: "Imagens", programa: "lximage-qt", args: [] },
+                  { nome: "Volume", programa: "pavucontrol-qt", args: [] },
+                  { nome: "Terminal", programa: "foot", args: [] },
                           { nome: "Reiniciar", programa: "systemctl", args: ["reboot"] },
                           { nome: "Desligar", programa: "systemctl", args: ["poweroff"] }
                       ]
                       Rectangle {
-                          width: 238; height: 44
+                          width: 238; height: 40
                           color: area.containsMouse ? "#D7263D" : "transparent"
                           Text {
                               anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
@@ -253,6 +378,41 @@ jobs:
             <path d="M721 675H1169L1199 645" fill="none" stroke="#D7263D" stroke-width="6"/>
           </svg>
           EOF
+
+          # Tela de inicializacao do GNF
+          T=$R/usr/share/plymouth/themes/gnf
+          mkdir -p $T config/hooks/normal
+          cat > /tmp/logo.svg <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" width="520" height="260" viewBox="700 430 520 260">
+            <g fill="none" stroke="#E6E8EB" stroke-width="18">
+              <path d="M850 460H760L730 490V590L760 620H850V545H800"/>
+              <path stroke-linejoin="bevel" d="M900 629V460L1020 620V451"/>
+              <path d="M1070 629V460H1190M1070 535H1160"/>
+            </g>
+            <path d="M721 675H1169L1199 645" fill="none" stroke="#D7263D" stroke-width="6"/>
+          </svg>
+          EOF
+          rsvg-convert /tmp/logo.svg -o $T/logo.png
+          cat > $T/gnf.plymouth <<'EOF'
+          [Plymouth Theme]
+          Name=GNF
+          Description=Inicializacao do GNF
+          ModuleName=script
+
+          [script]
+          ImageDir=/usr/share/plymouth/themes/gnf
+          ScriptFile=/usr/share/plymouth/themes/gnf/gnf.script
+          EOF
+          cat > $T/gnf.script <<'EOF'
+          Window.SetBackgroundTopColor(0.055, 0.059, 0.067);
+          Window.SetBackgroundBottomColor(0.055, 0.059, 0.067);
+          logo.image = Image("logo.png");
+          logo.sprite = Sprite(logo.image);
+          logo.sprite.SetX(Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
+          logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
+          EOF
+          printf '#!/bin/sh\nplymouth-set-default-theme -R gnf\n' > config/hooks/normal/9000-gnf.hook.chroot
+          chmod +x config/hooks/normal/9000-gnf.hook.chroot
 
           lb build
           cp ./*.iso /saida/gnf.iso
